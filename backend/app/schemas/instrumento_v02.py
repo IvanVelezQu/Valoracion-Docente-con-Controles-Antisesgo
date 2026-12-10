@@ -1,5 +1,5 @@
 from typing import Dict, List, Optional
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 
 # Orden oficial de presentación del Instrumento v0.2 (21 ítems)
 # Regla de diseño:

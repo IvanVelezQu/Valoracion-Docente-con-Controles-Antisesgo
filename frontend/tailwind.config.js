@@ -10,9 +10,7 @@ export default {
           nav: "#3b6e38",
           lime: "#6ea52d",
           lightlime: "#8ab532",
-          gold: "#f9b218",
-          graytab: "#e6e7e8",
-          grayinactive: "#dcddde"
+          gold: "#f9b218"
         }
       },
       fontFamily: {

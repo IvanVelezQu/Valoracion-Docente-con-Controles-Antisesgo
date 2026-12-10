@@ -1,6 +1,8 @@
+from pathlib import Path
 from typing import Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+_BACKEND_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 _DEFAULT_CONTROL_DB_URL = "postgresql://postgres:postgres@localhost:5432/bd_control_supabase"
 _DEFAULT_RESPUESTAS_DB_URL = "postgresql://postgres:postgres@localhost:5432/bd_respuestas_neon"
 
@@ -17,7 +19,7 @@ class Settings(BaseSettings):
     SUPABASE_URL: str = ""
     SUPABASE_ANON_KEY: str = ""
 
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=(_BACKEND_ENV_FILE, ".env"), extra="ignore")
 
     @property
     def usando_bd_real(self) -> bool:

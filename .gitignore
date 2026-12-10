@@ -3,8 +3,16 @@ __pycache__/
 .venv/
 venv/
 .env
+.env.local
+.env.*.local
 backend/.env
 frontend/.env
 node_modules/
 dist/
 .pytest_cache/
+*.log
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+
