@@ -1,10 +1,30 @@
 import os
+from typing import Optional
+
 import httpx
 from fastapi import Header, HTTPException, status
 
 from app.core.config import settings
 
 DOMINIO_PERMITIDO = f"@{settings.ALLOWED_EMAIL_DOMAIN}"
+
+_http_client: Optional[httpx.AsyncClient] = None
+
+
+def obtener_cliente_http() -> httpx.AsyncClient:
+    """Reutiliza un único AsyncClient (connection pool) para validar JWT en Supabase."""
+    global _http_client
+    if _http_client is None or _http_client.is_closed:
+        _http_client = httpx.AsyncClient(timeout=10.0)
+    return _http_client
+
+
+async def cerrar_cliente_http() -> None:
+    """Cierra limpiamente el pool HTTP compartido al apagar la aplicación."""
+    global _http_client
+    if _http_client is not None and not _http_client.is_closed:
+        await _http_client.aclose()
+    _http_client = None
 
 
 async def verificar_usuario_udea(authorization: str = Header(...)) -> str:
@@ -33,15 +53,15 @@ async def verificar_usuario_udea(authorization: str = Header(...)) -> str:
             detail="Faltan SUPABASE_URL o SUPABASE_ANON_KEY en el servidor.",
         )
 
+    client = obtener_cliente_http()
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            res = await client.get(
-                f"{supabase_url}/auth/v1/user",
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "apikey": supabase_anon_key,
-                },
-            )
+        res = await client.get(
+            f"{supabase_url}/auth/v1/user",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "apikey": supabase_anon_key,
+            },
+        )
     except httpx.RequestError:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
