@@ -1,65 +1,106 @@
-﻿import React, { useEffect, useState } from 'react';
+﻿import React, { useCallback, useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import type { Session } from '@supabase/supabase-js';
 import './index.css';
-import { supabase, iniciarSesionGoogleUdea, cerrarSesion } from './lib/supabase';
+import {
+  supabase,
+  supabaseConfigurado,
+  iniciarSesionGoogleUdea,
+  cerrarSesion,
+} from './lib/supabase';
 import { DashboardDocente, DatosDashboardCurso } from './components/DashboardDocente';
 import { FormularioEncuesta } from './components/FormularioEncuesta';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
+const API_BASE = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '');
+const CURSO_DEFAULT = 'ING-SIS-2026';
+const SEMESTRE_DEFAULT = '2026-2';
 
-const MODULOS_UDEA = [
-  { sigla: 'MAT', titulo: 'Proceso de matrícula', id: 'mat' },
-  { sigla: 'CIC', titulo: 'Ciclo de vida académica y proceso de graduación', id: 'encuesta', tieneMenu: true },
-  { sigla: 'PRA', titulo: 'Prácticas académicas', id: 'pra' },
-  { sigla: 'REP', titulo: 'Consultas y representaciones (Dashboard N >= 5)', id: 'dashboard' },
-  { sigla: 'SER', titulo: 'Servicios para la formación integral y la permanencia', id: 'ser' },
-  { sigla: 'CER', titulo: 'Certificados, formatos, trámites y solicitudes', id: 'cer' },
-];
+function generarTokenCegado(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `token_anonimo_udea_v02_${crypto.randomUUID().replace(/-/g, '')}`;
+  }
+  const sufijo = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+  return `token_anonimo_udea_v02_${sufijo}`;
+}
 
-const App = () => {
+const App: React.FC = () => {
   const [session, setSession] = useState<Session | null>(null);
+  const [cargandoSesion, setCargandoSesion] = useState<boolean>(true);
   const [vista, setVista] = useState<'dashboard' | 'encuesta'>('dashboard');
-  const [menuCicAbierto, setMenuCicAbierto] = useState<boolean>(false);
   const [datos, setDatos] = useState<DatosDashboardCurso | null>(null);
+  const [cargandoDashboard, setCargandoDashboard] = useState<boolean>(true);
+  const [solicitandoToken, setSolicitandoToken] = useState<boolean>(false);
+  const [iniciandoSesion, setIniciandoSesion] = useState<boolean>(false);
   const [errorApi, setErrorApi] = useState<string>('');
   const [credencial, setCredencial] = useState<{ token: string; firma: string } | null>(null);
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session);
-    });
+    let activo = true;
+
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (activo) {
+          setSession(data.session);
+          setCargandoSesion(false);
+        }
+      })
+      .catch(() => {
+        if (activo) setCargandoSesion(false);
+      });
 
     const { data: listener } = supabase.auth.onAuthStateChange((_event, nuevaSesion) => {
       setSession(nuevaSesion);
+      if (!nuevaSesion) {
+        setCredencial(null);
+      }
     });
 
     return () => {
+      activo = false;
       listener.subscription.unsubscribe();
     };
   }, []);
 
-  const cargarDashboard = async () => {
+  const cargarDashboard = useCallback(async () => {
+    setCargandoDashboard(true);
     try {
       setErrorApi('');
-      const res = await fetch(`${API_BASE}/api/v1/dashboard/curso/ING-SIS-2026`);
-      if (!res.ok) throw new Error('Error al consultar el dashboard');
-      setDatos(await res.json());
+      const res = await fetch(`${API_BASE}/api/v1/dashboard/curso/${CURSO_DEFAULT}`);
+      if (!res.ok) {
+        throw new Error('Error al consultar el dashboard del curso.');
+      }
+      const payload: DatosDashboardCurso = await res.json();
+      setDatos(payload);
     } catch {
-      setErrorApi(`No se pudo conectar con la API en ${API_BASE}. Verifica que uvicorn esté encendido.`);
+      setErrorApi(`No se pudo conectar con la API en ${API_BASE}. Verifica que el backend esté en ejecución.`);
+    } finally {
+      setCargandoDashboard(false);
     }
-  };
+  }, []);
 
-  const solicitarTokenYabrirEncuesta = async () => {
-    if (!session) {
+  useEffect(() => {
+    if (vista === 'dashboard') {
+      cargarDashboard();
+    }
+  }, [vista, cargarDashboard]);
+
+  const solicitarTokenYabrirEncuesta = useCallback(async () => {
+    if (!session?.access_token) {
       setErrorApi('Debes iniciar sesión con tu correo @udea.edu.co antes de diligenciar la encuesta.');
       return;
     }
 
+    if (credencial) {
+      setErrorApi('');
+      setVista('encuesta');
+      return;
+    }
+
+    setSolicitandoToken(true);
     try {
       setErrorApi('');
-      const idAleatorio = Math.floor(Math.random() * 900000) + 100000;
-      const tok = 'token_anonimo_udea_v02_' + idAleatorio;
+      const tok = generarTokenCegado();
 
       const res = await fetch(`${API_BASE}/api/v1/auth/solicitar-token-ciego`, {
         method: 'POST',
@@ -69,8 +110,8 @@ const App = () => {
         },
         body: JSON.stringify({
           correo_institucional: session.user.email,
-          curso_codigo: 'ING-SIS-2026',
-          semestre: '2026-2',
+          curso_codigo: CURSO_DEFAULT,
+          semestre: SEMESTRE_DEFAULT,
           token_cegado: tok,
         }),
       });
@@ -81,226 +122,252 @@ const App = () => {
       }
 
       setCredencial({ token: tok, firma: data.firma_ciega });
-      setMenuCicAbierto(false);
       setVista('encuesta');
-    } catch (err: any) {
-      setErrorApi(err.message || 'Error al solicitar el token ciego al servidor.');
+    } catch (err: unknown) {
+      setErrorApi(err instanceof Error ? err.message : 'Error al solicitar el token ciego al servidor.');
+    } finally {
+      setSolicitandoToken(false);
     }
-  };
+  }, [credencial, session]);
 
-  const manejarLogin = async () => {
+  const manejarLogin = useCallback(async () => {
+    setIniciandoSesion(true);
     try {
       setErrorApi('');
       await iniciarSesionGoogleUdea();
-    } catch (err: any) {
-      setErrorApi('Error al iniciar sesión con Google: ' + (err.message || err));
+    } catch (err: unknown) {
+      setErrorApi(
+        'Error al iniciar sesión con Google: ' +
+          (err instanceof Error ? err.message : String(err))
+      );
+      setIniciandoSesion(false);
     }
-  };
+  }, []);
 
-  const manejarLogout = async () => {
-    await cerrarSesion();
-    setCredencial(null);
+  const manejarLogout = useCallback(async () => {
+    try {
+      await cerrarSesion();
+      setCredencial(null);
+      setVista('dashboard');
+    } catch (err: unknown) {
+      setErrorApi(err instanceof Error ? err.message : 'No se pudo cerrar la sesión.');
+    }
+  }, []);
+
+  const manejarVolverDashboard = useCallback(() => {
     setVista('dashboard');
-  };
+  }, []);
 
-  useEffect(() => {
-    cargarDashboard();
-  }, [vista]);
+  const manejarEncuestaEnviada = useCallback(() => {
+    setCredencial(null);
+  }, []);
 
-  const nombreUsuario = session?.user?.email
-    ? session.user.email.split('@')[0].toUpperCase()
-    : null;
+  const correoUsuario = session?.user?.email ?? null;
+  const inicialUsuario = correoUsuario ? correoUsuario.charAt(0).toUpperCase() : '?';
 
   return (
-    <div className="min-h-screen flex flex-col bg-white">
-      <div className="bg-udea-nav text-white text-xs py-1.5 px-6 flex justify-between items-center">
-        <div className="flex items-center gap-4">
-          <span className="font-black tracking-wider text-sm">gov.co</span>
-          <span className="hidden sm:inline text-white/90">
-            Participa &nbsp;|&nbsp; Transparencia &nbsp;|&nbsp; Atención a la ciudadanía
-          </span>
-        </div>
-        <div className="flex items-center gap-3 font-medium">
-          <span>EN</span>
-          <span className="font-bold underline">ES</span>
-        </div>
-      </div>
-
-      <header className="bg-white py-4 px-6 border-b border-slate-200">
-        <div className="max-w-7xl mx-auto flex flex-wrap justify-between items-center gap-4">
-          <div className="flex items-center gap-8">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-12 bg-udea-primary text-white flex items-center justify-center font-serif font-bold text-lg rounded-sm shadow-sm">
-                UdeA
-              </div>
-              <div className="leading-tight font-serif text-udea-primary font-bold text-sm tracking-wide">
-                UNIVERSIDAD<br />DE ANTIOQUIA
-              </div>
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-800">
+      {/* Barra superior fija */}
+      <header className="sticky top-0 z-40 bg-white/90 backdrop-blur-md border-b border-slate-200/80">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          {/* Identidad sobria del sistema */}
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              aria-hidden="true"
+              className="w-9 h-9 rounded-xl bg-udea-primary text-white flex items-center justify-center shadow-sm shrink-0"
+            >
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"
+                />
+              </svg>
             </div>
-
-            <nav className="hidden md:flex items-center gap-6 text-xs text-slate-700">
-              <button
-                onClick={solicitarTokenYabrirEncuesta}
-                className={vista === 'encuesta' ? 'font-bold text-udea-primary border-b-2 border-udea-primary pb-0.5' : 'hover:text-udea-primary'}
-              >
-                Estudiante
-              </button>
-              <button
-                onClick={() => setVista('dashboard')}
-                className={vista === 'dashboard' ? 'font-bold text-udea-primary border-b-2 border-udea-primary pb-0.5' : 'hover:text-udea-primary'}
-              >
-                Profesor
-              </button>
-              <span className="text-slate-500">Empleado</span>
-              <span className="text-slate-500">Egresado</span>
-              <span className="text-slate-500">Jubilado</span>
-            </nav>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-bold text-udea-dark tracking-tight text-sm sm:text-base truncate">
+                Valoración Docente
+              </span>
+              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-udea-primary/10 text-udea-primary shrink-0">
+                v0.2
+              </span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            {session ? (
-              <>
-                <div className="bg-udea-gold text-slate-900 font-bold text-xs px-4 py-2.5 flex items-center gap-2 shadow-sm">
-                  <span>👤</span>
-                  <span>{nombreUsuario}</span>
+          {/* Navegación por pestañas tipo píldora (desktop) */}
+          <nav
+            role="tablist"
+            aria-label="Secciones principales"
+            className="hidden md:flex items-center bg-slate-100 p-1 rounded-full border border-slate-200/80"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={vista === 'dashboard'}
+              onClick={manejarVolverDashboard}
+              className={`px-4 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+                vista === 'dashboard'
+                  ? 'bg-white text-udea-primary shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Dashboard Docente
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={vista === 'encuesta'}
+              disabled={solicitandoToken}
+              onClick={solicitarTokenYabrirEncuesta}
+              className={`px-4 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer disabled:opacity-60 ${
+                vista === 'encuesta'
+                  ? 'bg-white text-udea-primary shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {solicitandoToken ? 'Emitiendo token...' : 'Encuesta (21 ítems)'}
+            </button>
+          </nav>
+
+          {/* Estado de sesión */}
+          <div className="flex items-center gap-2 shrink-0">
+            {cargandoSesion ? (
+              <div className="h-9 w-32 rounded-full bg-slate-100 animate-pulse" aria-hidden="true" />
+            ) : session ? (
+              <div className="flex items-center gap-2">
+                <div
+                  className="inline-flex items-center gap-2 pl-1.5 pr-3 py-1 rounded-full bg-slate-100 border border-slate-200/80 text-xs font-medium text-slate-700 max-w-[180px] sm:max-w-[240px]"
+                  title={correoUsuario ?? undefined}
+                >
+                  <span className="w-6 h-6 rounded-full bg-udea-primary text-white font-bold text-[11px] flex items-center justify-center shrink-0">
+                    {inicialUsuario}
+                  </span>
+                  <span className="truncate">{correoUsuario}</span>
                 </div>
                 <button
+                  type="button"
                   onClick={manejarLogout}
-                  className="bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-xs px-3 py-2.5 transition cursor-pointer"
+                  className="px-3 py-1.5 rounded-full text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-transparent hover:border-slate-200 transition cursor-pointer"
                 >
                   Salir
                 </button>
-              </>
+              </div>
             ) : (
               <button
+                type="button"
                 onClick={manejarLogin}
-                className="bg-udea-gold hover:brightness-95 text-slate-900 font-bold text-xs px-4 py-2.5 flex items-center gap-2 shadow-sm transition cursor-pointer"
+                disabled={iniciandoSesion || !supabaseConfigurado}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-udea-primary hover:bg-udea-dark disabled:bg-slate-300 text-white font-semibold text-xs shadow-sm transition cursor-pointer"
               >
-                <span>🔐</span>
-                <span>Iniciar sesión @udea.edu.co</span>
+                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"
+                  />
+                </svg>
+                <span>{iniciandoSesion ? 'Redirigiendo...' : 'Ingresar @udea.edu.co'}</span>
               </button>
             )}
           </div>
         </div>
+
+        {/* Pestañas en móvil */}
+        <div className="md:hidden px-4 pb-3">
+          <div
+            role="tablist"
+            aria-label="Secciones principales móvil"
+            className="grid grid-cols-2 bg-slate-100 p-1 rounded-full border border-slate-200/80"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={vista === 'dashboard'}
+              onClick={manejarVolverDashboard}
+              className={`py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+                vista === 'dashboard'
+                  ? 'bg-white text-udea-primary shadow-sm'
+                  : 'text-slate-600'
+              }`}
+            >
+              Dashboard Docente
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={vista === 'encuesta'}
+              disabled={solicitandoToken}
+              onClick={solicitarTokenYabrirEncuesta}
+              className={`py-1.5 rounded-full text-xs font-semibold transition cursor-pointer disabled:opacity-60 ${
+                vista === 'encuesta'
+                  ? 'bg-white text-udea-primary shadow-sm'
+                  : 'text-slate-600'
+              }`}
+            >
+              {solicitandoToken ? 'Emitiendo...' : 'Encuesta (21 ítems)'}
+            </button>
+          </div>
+        </div>
       </header>
 
-      <div className="bg-udea-nav text-white text-xs">
-        <div className="max-w-7xl mx-auto px-6 py-2.5 flex flex-wrap justify-between gap-4 font-medium">
-          <span>La UdeA</span>
-          <span>Estudia en la UdeA</span>
-          <span className="font-bold underline">Docencia</span>
-          <span>Investigación</span>
-          <span>Extensión</span>
-          <span>Internacional</span>
-          <span>Cultura</span>
-          <span>Bienestar</span>
-          <span>Unidades académicas</span>
-        </div>
-      </div>
-
-      <div className="bg-gradient-to-r from-udea-lightlime via-udea-nav to-udea-primary text-white py-1.5 px-6 text-sm italic font-medium">
-        <div className="max-w-7xl mx-auto">
-          Soy Estudiante UdeA {session ? `— Sesión activa: ${session.user.email}` : ''}
-        </div>
-      </div>
-
-      <div className="bg-udea-dark text-white py-10 px-6 relative">
-        <div className="max-w-7xl mx-auto flex flex-col md:flex-row justify-between items-center gap-6">
-          <div className="space-y-1.5 max-w-2xl">
-            <p className="text-udea-lightlime font-bold text-2xl md:text-3xl">
-              ¡Valoración Docente con Controles Antisesgo!
-            </p>
-            <p className="font-serif text-xl md:text-2xl text-white/90">
-              Instrumento v0.2: Firma ciega RSA y separación física de bases de datos
-            </p>
-            <p className="text-udea-lime font-bold text-xl pt-1">
-              Proyecto Integrador I · Semestre 2026-2
+      {/* Banner hero compacto */}
+      <section className="bg-gradient-to-br from-udea-dark via-udea-primary to-udea-nav text-white">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-7 sm:py-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
+          <div className="space-y-2 max-w-2xl">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-xs font-medium text-udea-lightlime">
+              <span className="w-1.5 h-1.5 rounded-full bg-udea-gold" aria-hidden="true" />
+              <span>Instrumento v0.2 · Controles Antisesgo · {SEMESTRE_DEFAULT}</span>
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
+              Valoración Docente con Controles Antisesgo
+            </h1>
+            <p className="text-sm text-white/80 leading-relaxed">
+              Firma ciega criptográfica, separación física entre identidad y respuestas, y ponderación psicométrica robusta.
             </p>
           </div>
 
-          <div className="flex flex-wrap gap-3">
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
             <button
+              type="button"
               onClick={solicitarTokenYabrirEncuesta}
-              className="px-5 py-2.5 bg-udea-lime hover:bg-udea-lightlime text-white font-bold text-xs uppercase tracking-wider transition shadow cursor-pointer"
+              disabled={solicitandoToken}
+              className="px-5 py-2.5 rounded-xl bg-udea-gold hover:brightness-95 disabled:opacity-60 text-udea-dark font-bold text-sm shadow-sm transition cursor-pointer"
             >
-              Diligenciar Encuesta (21 ítems)
+              {solicitandoToken ? 'Preparando encuesta...' : 'Diligenciar encuesta'}
             </button>
             <button
-              onClick={() => setVista('dashboard')}
-              className="px-5 py-2.5 bg-udea-primary hover:bg-udea-nav border border-white/25 text-white font-bold text-xs uppercase tracking-wider transition cursor-pointer"
+              type="button"
+              onClick={vista === 'dashboard' ? cargarDashboard : manejarVolverDashboard}
+              className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white font-semibold text-sm transition cursor-pointer"
             >
-              Consultar Dashboard
+              {vista === 'dashboard' ? 'Actualizar reporte' : 'Consultar dashboard'}
             </button>
           </div>
         </div>
-      </div>
+      </section>
 
-      <div className="bg-udea-grayinactive border-b border-slate-300 relative">
-        <div className="max-w-7xl mx-auto grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6">
-          {MODULOS_UDEA.map((m) => {
-            const activo =
-              (m.id === 'encuesta' && (vista === 'encuesta' || menuCicAbierto)) ||
-              (m.id === 'dashboard' && vista === 'dashboard');
-            return (
-              <div key={m.sigla} className="relative">
-                <button
-                  onClick={() => {
-                    if (m.tieneMenu) setMenuCicAbierto(!menuCicAbierto);
-                    else if (m.id === 'dashboard') {
-                      setMenuCicAbierto(false);
-                      setVista('dashboard');
-                    }
-                  }}
-                  className={`w-full h-full text-left p-4 relative transition border-b-4 cursor-pointer ${
-                    activo
-                      ? 'bg-udea-graytab border-t-2 border-x-2 border-t-udea-primary border-x-udea-primary border-b-udea-primary'
-                      : 'bg-udea-grayinactive border-b-udea-lime hover:bg-udea-graytab'
-                  }`}
-                >
-                  <div className="text-3xl font-bold text-slate-400/60 tracking-tight leading-none mb-1">
-                    {m.sigla}
-                  </div>
-                  <div className="text-xs text-slate-800 font-medium leading-snug pr-3">
-                    {m.titulo}
-                  </div>
-                  <span className="absolute bottom-2 right-3 text-[10px] text-slate-600">▼</span>
-                </button>
-
-                {m.tieneMenu && menuCicAbierto && (
-                  <div className="absolute left-0 top-full w-full bg-udea-primary text-white text-xs z-30 shadow-lg divide-y divide-white/15">
-                    <div className="px-4 py-2.5 hover:bg-udea-dark cursor-pointer">Plan de estudios</div>
-                    <div className="px-4 py-2.5 hover:bg-udea-dark cursor-pointer">Notas académicas</div>
-                    <button
-                      onClick={solicitarTokenYabrirEncuesta}
-                      className="w-full text-left px-4 py-2.5 bg-udea-lime hover:bg-udea-lightlime font-bold text-white cursor-pointer"
-                    >
-                      ★ Valoración Docente v0.2 (Anónima)
-                    </button>
-                    <button
-                      onClick={() => {
-                        setMenuCicAbierto(false);
-                        setVista('dashboard');
-                      }}
-                      className="w-full text-left px-4 py-2.5 hover:bg-udea-dark cursor-pointer"
-                    >
-                      Dashboard Docente (N &gt;= 5)
-                    </button>
-                    <div className="px-4 py-2.5 hover:bg-udea-dark cursor-pointer">Historia académica</div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
+      {/* Alerta global */}
       {errorApi && (
-        <div className="max-w-5xl mx-auto mt-6 px-4 w-full">
-          <div className="p-4 bg-red-50 border-l-4 border-red-600 text-red-900 text-sm flex justify-between items-center gap-4">
-            <span>{errorApi}</span>
+        <div className="max-w-6xl mx-auto w-full px-4 sm:px-6 pt-6">
+          <div
+            role="alert"
+            className="rounded-xl bg-red-50 border border-red-200 px-4 py-3.5 text-sm text-red-900 flex items-center justify-between gap-4 shadow-sm"
+          >
+            <div className="flex items-center gap-2.5">
+              <svg className="w-5 h-5 text-red-600 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+                />
+              </svg>
+              <span>{errorApi}</span>
+            </div>
             <button
+              type="button"
               onClick={() => setErrorApi('')}
-              className="px-3 py-1 bg-red-700 text-white text-xs font-bold uppercase cursor-pointer"
+              aria-label="Cerrar mensaje de error"
+              className="shrink-0 px-3 py-1 rounded-lg bg-red-100 hover:bg-red-200 text-red-800 text-xs font-semibold transition cursor-pointer"
             >
               Cerrar
             </button>
@@ -308,19 +375,63 @@ const App = () => {
         </div>
       )}
 
-      <div className="flex-1 pb-12">
+      {/* Contenido principal */}
+      <main className="flex-1 pb-12">
+        {vista === 'dashboard' && cargandoDashboard && !datos && (
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6" aria-busy="true">
+            <div className="h-32 bg-white rounded-2xl border border-slate-200/80 animate-pulse" />
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {[1, 2, 3, 4].map((n) => (
+                <div key={n} className="h-40 bg-white rounded-2xl border border-slate-200/80 animate-pulse" />
+              ))}
+            </div>
+          </div>
+        )}
+
         {vista === 'dashboard' && datos && <DashboardDocente datos={datos} />}
+
+        {vista === 'dashboard' && !cargandoDashboard && !datos && (
+          <section className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
+            <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-8 text-center space-y-4">
+              <p className="text-sm text-slate-600">
+                No hay datos disponibles del reporte en este momento.
+              </p>
+              <button
+                type="button"
+                onClick={cargarDashboard}
+                className="px-5 py-2.5 rounded-xl bg-udea-primary hover:bg-udea-dark text-white text-sm font-semibold shadow-sm transition cursor-pointer"
+              >
+                Reintentar conexión
+              </button>
+            </div>
+          </section>
+        )}
+
         {vista === 'encuesta' && credencial && (
           <FormularioEncuesta
             apiUrl={API_BASE}
-            cursoCodigo="ING-SIS-2026"
+            cursoCodigo={CURSO_DEFAULT}
             firmaToken={credencial.firma}
             tokenAnonimo={credencial.token}
+            onEncuestaEnviada={manejarEncuestaEnviada}
+            onVolverDashboard={manejarVolverDashboard}
           />
         )}
-      </div>
+      </main>
+
+      {/* Pie de página sobrio */}
+      <footer className="border-t border-slate-200/80 bg-white">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+          <span>Valoración Docente v0.2 · Controles Antisesgo</span>
+          <span>Anonimato criptográfico (RFC 9474) · Publicación condicionada a N ≥ 5</span>
+        </div>
+      </footer>
     </div>
   );
 };
 
-ReactDOM.createRoot(document.getElementById('root')!).render(<App />);
+ReactDOM.createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>
+);
