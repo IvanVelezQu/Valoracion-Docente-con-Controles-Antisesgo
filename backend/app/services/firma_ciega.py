@@ -1,7 +1,5 @@
 import hashlib
 import hmac
-import secrets
-from typing import Tuple
 
 class GestorFirmaCiegaSimulado:
     """

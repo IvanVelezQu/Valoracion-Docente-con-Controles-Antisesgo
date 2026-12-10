@@ -10,7 +10,11 @@ from app.main import (
     health_check,
     solicitar_token_ciego,
 )
-from app.services.auth_supabase import verificar_usuario_udea
+from app.services.auth_supabase import (
+    cerrar_cliente_http,
+    obtener_cliente_http,
+    verificar_usuario_udea,
+)
 
 
 def _run_sync_coro(coro):
@@ -90,3 +94,21 @@ def test_solicitar_token_rechaza_correo_distinto_al_jwt_y_token_corto():
             semestre="2026-2",
             token_cegado="corto_123",
         )
+
+
+def test_cliente_http_supabase_se_reutiliza():
+    cliente_1 = obtener_cliente_http()
+    cliente_2 = obtener_cliente_http()
+    assert cliente_1 is cliente_2
+    assert not cliente_1.is_closed
+
+    # Verifica que cerrar_cliente_http invoque aclose y limpie la referencia global
+    cerrado = {"ok": False}
+
+    async def fake_aclose():
+        cerrado["ok"] = True
+
+    cliente_1.aclose = fake_aclose  # type: ignore[method-assign]
+    _run_sync_coro(cerrar_cliente_http())
+    assert cerrado["ok"] is True
+    assert obtener_cliente_http() is not cliente_1

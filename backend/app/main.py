@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -21,9 +22,16 @@ from app.schemas.instrumento_v02 import (
     FichaHechosCurso,
     ORDEN_PRESENTACION_V02,
 )
-from app.services.auth_supabase import verificar_usuario_udea
+from app.services.auth_supabase import cerrar_cliente_http, verificar_usuario_udea
 from app.services.firma_ciega import GestorFirmaCiegaSimulado
 from app.services.motor_calidad import MotorCalidadAntisesgo
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    await cerrar_cliente_http()
+
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -32,6 +40,7 @@ app = FastAPI(
         "API de Valoración Docente con Controles Antisesgo (Instrumento v0.2). "
         "Separa físicamente la BD de control (Supabase) y la BD de respuestas (Neon)."
     ),
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -179,7 +188,11 @@ def recibir_encuesta_anonima(envio: EnvioEncuestaV02):
                 ref_01_plazo_cumplido=f["ref_01_plazo_cumplido"],
                 ref_02_programa_detallado=f["ref_02_programa_detallado"],
                 ref_03_asesorias_cumplidas=f["ref_03_asesorias_cumplidas"],
-                dias_promedio_calificacion=float(f["dias_promedio_calificacion"] or 5.0),
+                dias_promedio_calificacion=(
+                    5.0
+                    if f["dias_promedio_calificacion"] is None
+                    else float(f["dias_promedio_calificacion"])
+                ),
             )
         else:
             ficha = FichaHechosCurso(
@@ -341,24 +354,31 @@ def obtener_dashboard_docente(curso_codigo: str, semestre: str = "2026-2"):
 
     for i in range(1, 9):
         dim_key = f"DIM_0{i}"
-        valores = [r["envio"][dim_key] for r in envios_curso if r["envio"][dim_key] > 0]
-        pesos = [r["calidad"]["peso_calidad"] for r in envios_curso if r["envio"][dim_key] > 0]
+        valores: List[float] = []
+        pesos: List[float] = []
+        for r in envios_curso:
+            val = r["envio"][dim_key]
+            if val > 0:
+                valores.append(val)
+                pesos.append(r["calidad"]["peso_calidad"])
+
         valores_validos = [
             r["envio"][dim_key] for r in envios_validos if r["envio"][dim_key] > 0
         ]
 
         mediana_pond = MotorCalidadAntisesgo.mediana_ponderada(valores, pesos)
         media_cruda = round(float(np.mean(valores)), 2) if valores else None
-        frecuencias = {
-            str(escala): int(sum(1 for v in valores_validos if v == escala))
-            for escala in range(1, 6)
-        }
+        conteos = {str(escala): 0 for escala in range(1, 6)}
+        for v in valores_validos:
+            clave = str(v)
+            if clave in conteos:
+                conteos[clave] += 1
 
         dimensiones_resumen[dim_key] = {
             "mediana_ponderada": mediana_pond,
             "media_cruda_secundaria": media_cruda,
             "n_respuestas_dim": len(valores_validos),
-            "frecuencias_1_a_5": frecuencias,
+            "frecuencias_1_a_5": conteos,
             "valores_boxplot": valores_validos,
         }
 
